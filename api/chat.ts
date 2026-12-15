@@ -1,5 +1,5 @@
-import { GroqApiError } from "./_lib/groq";
-import { runChatPipeline, type ChatRequestInput } from "./_lib/pipeline";
+import { GroqApiError } from "./_lib/groq.js";
+import { runChatPipeline, type ChatRequestInput } from "./_lib/pipeline.js";
 
 interface ApiRequest {
   method?: string;
@@ -28,20 +28,22 @@ function parseBody(raw: unknown): Record<string, unknown> {
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
-  if (req.method && req.method !== "POST") {
-    return res.status(405).json({ error: "Method not allowed. Use POST." });
-  }
-
   try {
+    if (req.method && req.method !== "POST") {
+      return res.status(405).json({ ok: false, error: "Method not allowed. Use POST." });
+    }
+
     const body = parseBody(req.body);
     const message = typeof body.message === "string" ? body.message.trim() : "";
 
     if (!message) {
-      return res.status(400).json({ error: "Please enter a question or request." });
+      return res.status(400).json({ ok: false, error: "Please enter a question or request." });
     }
 
     if (message.length > 2000) {
-      return res.status(400).json({ error: "Message is too long. Please keep it under 2000 characters." });
+      return res
+        .status(400)
+        .json({ ok: false, error: "Message is too long. Please keep it under 2000 characters." });
     }
 
     const input: ChatRequestInput = {
@@ -70,13 +72,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   } catch (err) {
     if (err instanceof GroqApiError) {
       return res.status(err.statusCode).json({
+        ok: false,
         error: err.message,
         code: err.code,
       });
     }
 
     return res.status(500).json({
-      error: "Unexpected server error while processing your request. Please try again.",
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Unexpected server error while processing your request. Please try again.",
     });
   }
 }

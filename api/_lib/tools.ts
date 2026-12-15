@@ -1,6 +1,6 @@
-import { getContactsByTopic, type ContactEntry } from "./contacts";
-import type { GroqToolDefinition } from "./groq";
-import { getArticleByService, KB_ARTICLES } from "./kb";
+import { getContactsByTopic, type ContactEntry } from "./contacts.js";
+import type { GroqToolDefinition } from "./groq.js";
+import { getArticleByService, KB_ARTICLES } from "./kb.js";
 
 export const SERVICE_TOOL_DEFINITIONS: GroqToolDefinition[] = [
   {

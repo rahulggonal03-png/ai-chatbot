@@ -1,16 +1,16 @@
-import { CHAT_MODEL, DEMO_SOURCE_LABEL } from "./config";
-import { getContactsByTopic } from "./contacts";
-import { callGroqChat, GroqApiError, type GroqMessage } from "./groq";
-import { getArticleByService, retrieveTopChunks, type RetrievedChunk } from "./kb";
-import { maskSensitiveData } from "./privacy";
-import { evaluateSafety } from "./safety";
+import { CHAT_MODEL, DEMO_SOURCE_LABEL } from "./config.js";
+import { getContactsByTopic } from "./contacts.js";
+import { callGroqChat, GroqApiError, type GroqMessage } from "./groq.js";
+import { getArticleByService, retrieveTopChunks, type RetrievedChunk } from "./kb.js";
+import { maskSensitiveData } from "./privacy.js";
+import { evaluateSafety } from "./safety.js";
 import {
   runServerTool,
   SERVICE_TOOL_DEFINITIONS,
   type GrievanceDraftResult,
   type SimulatedTrackingResult,
   type ToolExecutionResult,
-} from "./tools";
+} from "./tools.js";
 
 export type IntentType =
   | "service_info"
@@ -177,6 +177,24 @@ function heuristicInterpret(
   };
 }
 
+function extractJsonObject(raw: string): unknown {
+  const trimmed = raw.trim();
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  try {
+    return JSON.parse(unfenced);
+  } catch {
+    const start = unfenced.indexOf("{");
+    const end = unfenced.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      return JSON.parse(unfenced.slice(start, end + 1));
+    }
+    throw new SyntaxError("No valid JSON object found in model output");
+  }
+}
+
 async function interpretUserQuery(
   maskedMessage: string,
   maskedHistory: HistoryTurn[],
@@ -186,7 +204,7 @@ async function interpretUserQuery(
   const heuristic = heuristicInterpret(maskedMessage, selectorService, selectorState);
 
   const systemPrompt = `You are the query understanding module for "Seva Desk" (an Indian public services assistant).
-Analyze the user's request and optional context, and return STRICT JSON ONLY matching this exact schema:
+Analyze the user's request and optional context, and return ONLY a single valid JSON object (no markdown, no explanation) matching this exact schema:
 {
   "intent": "service_info" | "documents_checklist" | "eligibility" | "application_status" | "grievance" | "fraud_report" | "out_of_scope",
   "service": string | null,
@@ -201,7 +219,8 @@ aadhaar, pan, passport, driving_licence, voter_id, ration_card, birth_certificat
 
 Rules:
 - If the request is unrelated to Indian public services, documents, citizen schemes, tracking, grievances, or cyber/agent safety (e.g. poems, cricket, coding, recipes), set intent to "out_of_scope" and needs_clarification to false.
-- Set needs_clarification to true ONLY when essential context is missing and cannot be answered without it (for example: "it's not working" with no service mentioned, or "track my application" with no reference ID).
+- Set needs_clarification to true ONLY when essential context is missing and cannot be answered without it (for example: "it's not working" with no service mentioned, or "track my application" with NO reference ID).
+- For application_status, if the user already provided an alphanumeric reference ID (such as AB12345), set needs_clarification to false even if the service name is not stated.
 - Do NOT set needs_clarification to true when the user gives enough context (e.g. "I'm 17, can I register as a voter?" has intent "eligibility", service "voter_id", needs_clarification false; "How do I renew my passport?" has intent "service_info", service "passport", needs_clarification false).
 - Selected counter chip (if any): ${selectorService || "none"}. Selected state/UT: ${selectorState || "none"}.`;
 
@@ -216,26 +235,31 @@ Rules:
       model: CHAT_MODEL,
       messages,
       temperature: 0,
-      maxTokens: 250,
-      timeoutMs: 12000,
-      responseFormatJson: true,
+      maxTokens: 1024,
+      timeoutMs: 15000,
     });
 
     const content = res.choices[0]?.message?.content?.trim();
     if (!content) return heuristic;
-    const parsed = JSON.parse(content) as Partial<InterpretResult>;
+    const parsed = extractJsonObject(content) as Partial<InterpretResult>;
 
     if (!parsed.intent || !VALID_INTENTS.includes(parsed.intent)) {
       return heuristic;
     }
+
+    const hasRefId = /\b[A-Z0-9]{1,8}[-/]?\d{2,10}\b/i.test(maskedMessage);
+    const needsClarification =
+      parsed.intent === "application_status" && hasRefId
+        ? false
+        : Boolean(parsed.needs_clarification);
 
     return {
       intent: parsed.intent,
       service: typeof parsed.service === "string" && parsed.service ? parsed.service : selectorService || heuristic.service,
       state: typeof parsed.state === "string" && parsed.state ? parsed.state : selectorState || null,
       confidence: typeof parsed.confidence === "number" ? Math.max(0, Math.min(1, parsed.confidence)) : 0.75,
-      needs_clarification: Boolean(parsed.needs_clarification),
-      missing_info: Array.isArray(parsed.missing_info) ? parsed.missing_info.map(String) : [],
+      needs_clarification: needsClarification,
+      missing_info: needsClarification && Array.isArray(parsed.missing_info) ? parsed.missing_info.map(String) : [],
     };
   } catch (err) {
     if (err instanceof GroqApiError) {
@@ -316,8 +340,8 @@ Call relevant tools concisely. Do NOT fabricate personal numbers.`;
       model: CHAT_MODEL,
       messages,
       temperature: 0,
-      maxTokens: 500,
-      timeoutMs: 14000,
+      maxTokens: 1024,
+      timeoutMs: 15000,
       tools: SERVICE_TOOL_DEFINITIONS,
       toolChoice: "auto",
     });
@@ -578,8 +602,10 @@ export async function runChatPipeline(input: ChatRequestInput): Promise<ChatResp
     };
   }
 
-  // Step 5: RETRIEVE top 4 chunks
-  const chunks = retrieveTopChunks(privacy.maskedText, interpret.service || undefined, 4);
+  // Step 5: RETRIEVE top 4 chunks (keep chunks above 40% of top chunk score for clean source attribution)
+  const rawChunks = retrieveTopChunks(privacy.maskedText, interpret.service || undefined, 4);
+  const topScore = rawChunks[0]?.score ?? 0;
+  const chunks = rawChunks.filter((c) => c.score >= topScore * 0.4);
 
   const isToolFirstIntent =
     interpret.intent === "application_status" || interpret.intent === "grievance";
@@ -686,13 +712,12 @@ CRITICAL GROUNDING RULES:
         { role: "user", content: JSON.stringify(groundingContext) },
       ],
       temperature: 0.15,
-      maxTokens: 1100,
-      timeoutMs: 18000,
-      responseFormatJson: true,
+      maxTokens: 2400,
+      timeoutMs: 20000,
     });
 
     const content = answerRes.choices[0]?.message?.content?.trim();
-    const parsed = content ? (JSON.parse(content) as unknown) : {};
+    const parsed = content ? extractJsonObject(content) : {};
     answerPayload = validateAndNormalizeAnswer(parsed, chunks, toolResults);
   } catch (err) {
     if (err instanceof GroqApiError) {

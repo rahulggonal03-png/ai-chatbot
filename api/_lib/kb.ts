@@ -1,4 +1,4 @@
-import { DEMO_SOURCE_LABEL } from "./config";
+import { DEMO_SOURCE_LABEL } from "./config.js";
 
 export interface KBArticle {
   id: string;

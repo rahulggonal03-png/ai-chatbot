@@ -2,8 +2,8 @@ import "dotenv/config";
 import express from "express";
 import fs from "fs";
 import path from "path";
-import chatHandler from "./api/chat";
-import healthHandler from "./api/health";
+import chatHandler from "./api/chat.js";
+import healthHandler from "./api/health.js";
 
 async function startServer() {
   const app = express();

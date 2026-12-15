@@ -1,4 +1,4 @@
-import { GROQ_CHAT_COMPLETIONS_URL } from "./config";
+import { GROQ_CHAT_COMPLETIONS_URL } from "./config.js";
 
 export type GroqErrorCode =
   | "MISSING_API_KEY"

@@ -1,5 +1,5 @@
-import { callGroqChat } from "./groq";
-import { MODERATION_MODEL } from "./config";
+import { callGroqChat } from "./groq.js";
+import { MODERATION_MODEL } from "./config.js";
 
 export type SafetyOutcomeType =
   | "allow"
@@ -221,10 +221,9 @@ export async function evaluateSafety(maskedText: string): Promise<SafetyEvaluati
         { role: "user", content: maskedText },
       ],
       temperature: 0,
-      maxTokens: 160,
+      maxTokens: 512,
       timeoutMs: 2000,
       maxRetries: 0, // Do not exceed the 2s moderation budget
-      responseFormatJson: true,
     });
 
     const content = response.choices[0]?.message?.content?.trim();
@@ -232,7 +231,11 @@ export async function evaluateSafety(maskedText: string): Promise<SafetyEvaluati
       return { outcome: "allow", moderationLayerUsed: "rules_only" };
     }
 
-    const parsed: unknown = JSON.parse(content);
+    const unfenced = content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    const start = unfenced.indexOf("{");
+    const end = unfenced.lastIndexOf("}");
+    const jsonSlice = start !== -1 && end > start ? unfenced.slice(start, end + 1) : unfenced;
+    const parsed: unknown = JSON.parse(jsonSlice);
     if (!isModerationPayload(parsed)) {
       return { outcome: "allow", moderationLayerUsed: "rules_only" };
     }
